@@ -39,7 +39,7 @@ void time_query_speed(FSSIndexer* indexer) {
 }
 
 int main(int argc, char** argv) {
-    string root = (argc > 1) ? argv[1] : "C:/Users/benem";
+    string root = (argc > 1) ? argv[1] : "C:/Users";
     FSSIndexer indexer = FSSIndexer(root);
     time_update_speed(&indexer);
     time_query_speed(&indexer);

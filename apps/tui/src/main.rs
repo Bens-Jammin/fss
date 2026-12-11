@@ -25,9 +25,13 @@ use ratatui::{
 /// Root of the index is taken from `FSS_ROOT`, falling back to the current
 /// directory. The index is opened once here and reused for every keystroke.
 fn resolve_root() -> PathBuf {
-    std::env::var_os("FSS_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    // std::env::var_os("FSS_ROOT")
+    //     .map(PathBuf::from)
+    //     .unwrap_or_else(|| PathBuf::from("."))
+
+    PathBuf::from(
+        format!("C:/Users/{}", whoami::username())
+    )
 }
 
 fn main() -> io::Result<()> {

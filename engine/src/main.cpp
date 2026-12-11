@@ -1,7 +1,14 @@
 #include "fss/fss.hpp"
 #include "settings.hpp"
+#include <vector>
+
 int main() {
     std::cout << "hello from main!\n";
+
+    std::vector<string> blacklisted_files = {"release", "main.cpp"};
+    for (const string& name : blacklisted_files) {
+        blacklist(name);
+    }
 
     FSSIndexer indexer = FSSIndexer("C:/Users/benem");
     // auto results = indexer.queryExtension(".cpp");
@@ -14,6 +21,15 @@ int main() {
     //     std::cout << key << ": " << value << "\n";
     // }
     registerd_indices();
+    std::cout << "searching for a blacklisted file...." <<std::endl; 
+    std::vector<string> results;
+    results = indexer.queryExact("main.cpp");
+    std::cout << "found " << results.size() << " result(s)" << std::endl;
+    for(string s : results ) std::cout << " - " << s << std::endl;
+
+    results = indexer.queryExact("main.rs");
+    std::cout << "found " << results.size() << " result(s)" << std::endl; 
+    for(string s : results ) std::cout << " - " << s << std::endl;
 
     indexer.done();
     return 0;

@@ -9,6 +9,7 @@
 #include "db.hpp"
 #include "crawler.hpp"
 #include "settings.hpp"
+#include <cmath>
 
 namespace fs = std::filesystem;
 
@@ -85,6 +86,16 @@ FSS_RESULT FSSIndexer::build_index() {
         auto inserttime = ms(t1, t2);
         auto metatime = ms(t2,t3);
         auto totaltime = ms(t0,t3);
+        
+        auto log_runtime = [](string label, auto time, auto total) {
+            int DECIMAL = 100; // 2 decimal places
+            std::cout << label << " : " << time << " (" << std::round(100 * DECIMAL * time / total) / DECIMAL << "%)" << std::endl;
+        };
+
+        log_runtime("fstime", fstime, totaltime);
+        log_runtime("inserttime", inserttime, totaltime);
+        log_runtime("metatime", metatime, totaltime);
+        log_runtime("totaltime", totaltime, totaltime);
 
     } catch (const FSSException& e) {
         return result(e.status, e.what());

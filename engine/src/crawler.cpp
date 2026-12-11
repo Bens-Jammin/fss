@@ -1,14 +1,18 @@
 #include "fss/fss.hpp"
+#include "settings.hpp"
 #include <chrono>
 
 using string = std::string;
 namespace fs = std::filesystem;
 
 /// Internal function , not to be called outside
-void FSCrawl(fs::directory_entry node, int parentID, int& nextID, std::vector<FileEntry>& entries) {
+void FSCrawl(fs::directory_entry node, int parentID, int& nextID, std::vector<FileEntry>& entries, Blacklist blacklist) {
     
     std::error_code err;
     const fs::path& root = node.path();
+
+    if (is_blacklisted(root, blacklist)) return; 
+
 
     fs::file_status status = node.status(err); // file metadata
 
@@ -40,6 +44,7 @@ void FSCrawl(fs::directory_entry node, int parentID, int& nextID, std::vector<Fi
     }
     
     int id = nextID++;
+
     entries.push_back({
         id,
         parentID,
@@ -49,6 +54,7 @@ void FSCrawl(fs::directory_entry node, int parentID, int& nextID, std::vector<Fi
         isDir,
         mtime,
     });
+    
 
     if (isDir) {
         fs::directory_iterator it(root, fs::directory_options::skip_permission_denied, err);
@@ -61,12 +67,15 @@ void FSCrawl(fs::directory_entry node, int parentID, int& nextID, std::vector<Fi
                 break; // iteration failed (entry disappeared ?) stop but keep what we have
             }
 
-            FSCrawl(*it, id, nextID, entries);
+            FSCrawl(*it, id, nextID, entries, blacklist);
         }
     }
 }
 
 bool FSCrawl(fs::path rootDir, std::vector<FileEntry>& entries) {
+
+    Blacklist blacklist = load_blacklist();
+
     int nextID = 0;
     std::error_code err;
     fs::directory_entry rootEntry(rootDir, err);
@@ -78,6 +87,6 @@ bool FSCrawl(fs::path rootDir, std::vector<FileEntry>& entries) {
         );
     }
     
-    FSCrawl(rootEntry, -1, nextID, entries);
+    FSCrawl(rootEntry, -1, nextID, entries, blacklist);
     return true;
 }

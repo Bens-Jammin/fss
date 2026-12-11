@@ -4,6 +4,11 @@
 #include <vector>
 #include <string>
 #include <cctype>
+#include "nlohmann/json.hpp"
+#include <fstream>
+#include <unordered_set>
+
+using json = nlohmann::json;
 
 void register_index(string root) {
 
@@ -15,6 +20,7 @@ void register_index(string root) {
                   << dirErr.message() << std::endl;
         return;
     }
+
 
     fs::path absolute_root = fs::absolute( fs::path(root) ).lexically_normal();
     string entry = absolute_root.string();
@@ -72,4 +78,51 @@ void registerd_indices() {
         i++;
     }
     std::cout << i << " total indexes registered." << std::endl;
+}
+
+
+
+Blacklist load_blacklist() {
+    Blacklist set;
+    std::ifstream in(INDEX_CONFIG);
+    if (!in.is_open()) return set;
+
+    json config = json::parse(in, nullptr, false);
+    if (config.is_discarded() || !config.is_object()) return set;
+
+    auto it = config.find("blacklist");
+    if (it == config.end() || !it->is_array()) return set;
+
+    for (const auto& v : *it)
+        if (v.is_string()) set.insert(v.get<std::string>());
+    return set;
+}
+
+bool is_blacklisted(const fs::path& p, const Blacklist& bl) {
+    return bl.count(p.filename().string()) > 0;
+}
+
+void blacklist(const std::string& name) {
+    if (name.empty()) return;
+
+    fs::create_directories(INDEX_CONFIG.parent_path());
+    json config = json::object();
+    std::ifstream in(INDEX_CONFIG);
+    if (in.is_open()) {
+        config = json::parse(in, nullptr, false);
+        if (config.is_discarded() || !config.is_object()) config = json::object();
+    }
+    in.close();
+
+    auto& list = config["blacklist"];
+    if (!list.is_array()) list = json::array();
+
+    // find if already exists
+    for (const auto& v : list)
+        if (v.is_string() && v.get<std::string>() == name) return;
+    list.push_back(name);
+
+    std::ofstream out(INDEX_CONFIG);
+    if (!out.is_open()) return;
+    out << config.dump(2);
 }
