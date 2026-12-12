@@ -5,8 +5,10 @@
 #include <ostream>
 #include <ctime>
 #include <cstdint>
+#include <filesystem>
 
 using string = std::string;
+namespace fs = std::filesystem;
 
 struct FileEntry {
     int id;

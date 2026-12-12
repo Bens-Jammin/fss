@@ -1,16 +1,17 @@
-#include "fss/fss.hpp"
+// #include "fss/indexer.hpp"
 #include "settings.hpp"
 #include <vector>
-
+#include "fss/indexer.hpp"
+#include <iostream>
 int main() {
-    std::cout << "hello from main!\n";
+    // std::cout << "hello from main!\n";
 
-    std::vector<string> blacklisted_files = {"release", "main.cpp"};
-    for (const string& name : blacklisted_files) {
-        blacklist(name);
-    }
+    // std::vector<string> blacklisted_files = {"release", "main.cpp"};
+    // for (const string& name : blacklisted_files) {
+    //     blacklist(name);
+    // }
 
-    FSSIndexer indexer = FSSIndexer("C:/Users/benem");
+    Indexer indexer = Indexer("C:/Users/benem");
     // auto results = indexer.queryExtension(".cpp");
     // for (auto i : results) {
     //     std::cout << i << "\n";
@@ -31,6 +32,5 @@ int main() {
     std::cout << "found " << results.size() << " result(s)" << std::endl; 
     for(string s : results ) std::cout << " - " << s << std::endl;
 
-    indexer.done();
     return 0;
 }

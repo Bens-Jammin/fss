@@ -2,7 +2,7 @@
 #include <chrono>
 #include <iostream>
 
-void time_update_speed(FSSIndexer* indexer) {
+void time_update_speed(Indexer* indexer) {
     using clock = std::chrono::steady_clock;
 
     auto t0 = clock::now();
@@ -16,7 +16,7 @@ void time_update_speed(FSSIndexer* indexer) {
     std::cout << "Update time: " << ms(t0, t1) << " ms.\n";
 }
 
-void time_query_speed(FSSIndexer* indexer) {
+void time_query_speed(Indexer* indexer) {
     using clock = std::chrono::steady_clock;
 
     const char* probe = "cpp";
@@ -40,9 +40,8 @@ void time_query_speed(FSSIndexer* indexer) {
 
 int main(int argc, char** argv) {
     string root = (argc > 1) ? argv[1] : "C:/Users";
-    FSSIndexer indexer = FSSIndexer(root);
+    Indexer indexer = Indexer(root);
     time_update_speed(&indexer);
     time_query_speed(&indexer);
-    indexer.done();
     return 0;
 }

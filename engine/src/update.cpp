@@ -1,10 +1,11 @@
-// FSSIndexer::update(): re-scans the tree, uses directory mtimes to find changed
+// Indexer::update(): re-scans the tree, uses directory mtimes to find changed
 // subtrees, then refreshes the db and metadata tables
 #include "fss/fss.hpp"
 #include "db.hpp"
 #include <unordered_map>
 #include <chrono>
 #include <cstring>
+#include <iostream>
 
 
 bool DBisEmpty(sqlite3* db) {
@@ -110,7 +111,7 @@ void updateDir(string root, std::unordered_map<string, int64_t>& mtimes, std::ve
 
 /// @brief reindexes the tree
 /// @attention This needs to be updated at some point! Not efficient
-FSS_RESULT FSSIndexer::update() {
+FSS_RESULT Indexer::update() {
 
     if (!fs::exists(this->root)) {
         return result(FSS_STATUS::CrawlErr, "Root path does not exist: " + this->root);
@@ -169,7 +170,7 @@ FSS_RESULT FSSIndexer::update() {
         }
     
         updateEntries(this->dbPath, entries);
-        update_metadata_table(this->root);
+        update_metadata_table(this->dbPath, this->root);
         sqlite3_close(db);
         return result(FSS_STATUS::Ok, "");
     } catch (const FSSException& e) {

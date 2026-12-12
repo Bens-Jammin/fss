@@ -17,13 +17,13 @@ char* to_owned_cstr(const std::string& s) {
 } // namespace
 
 struct fss_handle {
-    FSSIndexer index;
+    Indexer index;
 };
 
 
 extern "C" fss_handle* fss_open(const char* root) noexcept {
     try {
-        return new fss_handle { FSSIndexer(root) };
+        return new fss_handle { Indexer(root) };
     } catch (...) { return nullptr; }
 }
 

@@ -1,113 +1,97 @@
-// api to interact with the db and crawler
-#include <unordered_map>
-#include <chrono>
-#include <vector>
-#include <cstring>
-#include "fss/fss.hpp"
-#include "detail.hpp"
-#include "utils.hpp"
-#include "db.hpp"
 #include "crawler.hpp"
+#include "db.hpp"
 #include "settings.hpp"
+#include "fss/indexer.hpp"
+#include <chrono>
 #include <cmath>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
 
-namespace fs = std::filesystem;
+Indexer::Indexer(string root) : root(root), dbPath(DBPath(root).string()), debug(false) {
+    const fs::path indexRoot = indexContentPath(root);
+    const fs::path config = configPath(root);
 
+    // 1. Create the appdata directory for this index. sqlite3_open cannot create
+    //    missing parent directories. NOTE: this is *not* the indexed root — we
+    //    never create that; a missing root simply yields an empty index.
+    std::error_code ec;
+    fs::create_directories(indexRoot, ec);
+    if (ec) {
+        std::cerr << "Failed to create directories: " << ec.message() << '\n';
+        return;
+    }
 
-FSSIndexer::FSSIndexer(string root) : root{root}, dbPath{DBPath(root)}, debug{false} {
-    bool existed = DBExists(dbPath);
-    if (!existed) initDB(root, dbPath);
+    // 2. Create the schema when the db is missing/corrupt/uninitialised, then
+    //    build a cold index so the first query already has data.
+    const bool cold = DBNeedsInit(dbPath);
+    if (cold) {
+        clearDB(dbPath); // discard an empty or non-sqlite file
+        initDB(root, dbPath);
+    }
 
-    sqlite3* db = openDB(dbPath);
-    bool needsBuild = !existed || DBisEmpty(db);
-    sqlite3_close(db);
+    // 3. Create the per-index config file
+    std::ofstream file(config);
+    if (!file) {
+        std::cerr << "Failed to create config file: " << config << '\n';
+        return;
+    }
 
+    // 4. Only register roots that actually exist on disk
+    if (!fs::is_directory(root)) return;
     register_index(root);
 
-    if (needsBuild) {
-        FSS_RESULT res = this->build_index();
-        if (res.status != FSS_STATUS::Ok) {
+    // 5. A cold index is built eagerly; a warm one is left for update()
+    if (cold) {
+        FSS_RESULT res = build();
+        if (res.status != FSS_STATUS::Ok)
             throw FSSException(res.status, res.message);
-        }
     }
 }
 
-FSSIndexer::FSSIndexer(string root, bool debug) : root{root}, dbPath{DBPath(root)}, debug{debug} {
-    bool existed = DBExists(dbPath);
-    if (!existed) initDB(root, dbPath);
-
-    sqlite3* db = openDB(dbPath);
-    bool needsBuild = !existed || DBisEmpty(db);
-    sqlite3_close(db);
-
-    if (needsBuild) {
-        FSS_RESULT res = this->build_index();
-        if (res.status != FSS_STATUS::Ok) {
-            throw FSSException(res.status, res.message);
-        }
-    }
-}
-
-
-/// @brief cleanup all artifacts relating to the index. **PERMANENTLY DELETES THE DATABASE!!**
-void FSSIndexer::done() {
-    clearDB(this->root);
-}
-
-
-FSS_RESULT FSSIndexer::build_index() {
-
-    if (!fs::exists(this->root)) {
-        return result(FSS_STATUS::CrawlErr, "Root path does not exist: " + this->root);
-    }
-    
-
-    std::vector<FileEntry> files;
+/// @brief Builds the index.
+/// @throws `filesystem_error` if the root does not exist
+FSS_RESULT Indexer::build() {
+    if (!fs::is_directory(root))
+    return {FSS_STATUS::CrawlErr, "Root path does not exist: " + root};
     try {
+        std::vector<FileEntry> files;
+        const string dbPath = DBPath(root).string();
 
-        using clock = std::chrono::steady_clock;
+        // make sure the schema exists and start from a clean table so a rebuild
+        // never keeps rows for files that are gone
+        initDB(root, dbPath);
+        clearFilesTable(dbPath);
 
-        fs::path root = this->root;
-        auto t0 = clock::now();
-        FSCrawl(root, files);
-        auto t1 = clock::now();
-
-        insertFileEntries(files, this->dbPath);
-        auto t2 = clock::now();
-
-        update_metadata_table(this->root);
-        auto t3 = clock::now();
-
-        auto ms = [](auto start, auto end) {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
-        };
-
-        auto fstime = ms(t0, t1);
-        auto inserttime = ms(t1, t2);
-        auto metatime = ms(t2,t3);
-        auto totaltime = ms(t0,t3);
-        
-        auto log_runtime = [](string label, auto time, auto total) {
-            int DECIMAL = 100; // 2 decimal places
-            std::cout << label << " : " << time << " (" << std::round(100 * DECIMAL * time / total) / DECIMAL << "%)" << std::endl;
-        };
-
-        log_runtime("fstime", fstime, totaltime);
-        log_runtime("inserttime", inserttime, totaltime);
-        log_runtime("metatime", metatime, totaltime);
-        log_runtime("totaltime", totaltime, totaltime);
-
+        FSCrawl(fs::path(root), files);
+        insertFileEntries(files, dbPath);
+        update_metadata_table(dbPath, root);
+        return {FSS_STATUS::Ok, ""};
     } catch (const FSSException& e) {
-        return result(e.status, e.what());
+        return {e.status, e.what()};
     } catch (const std::exception& e) {
-        return result(FSS_STATUS::OtherErr, e.what());
-    } catch (...) {
-        return result(FSS_STATUS::OtherErr, "Unknown error during update");
+        return {FSS_STATUS::OtherErr, e.what()};
     }
-    return result( FSS_STATUS::Ok, "" );
+    return {FSS_STATUS::Ok, "success"};
 }
 
 
-std::unordered_map<string, string> FSSIndexer::metadata() {
-    return fetch_metadata_for(this->root);
+// --- stubs -------------------------------------------------------------
+// Declarations were restored in indexer.hpp so the existing call sites
+// (ffi, tests, main) keep compiling/linking. Fill these in as the new
+// Indexer API is built out.
+// NOTE: update() lives in update.cpp and the query* methods in query.cpp,
+// so they are intentionally not defined here.
+
+/// @brief Cleanup all artifacts for this index.
+void Indexer::done() { clearDB(dbPath); }
+
+/// @brief Returns the index_metadata table as a key/value map.
+std::unordered_map<string, string> Indexer::metadata() {
+    return fetch_metadata_for(dbPath);
 }
+
+void Indexer::refresh() {}
+void Indexer::fetchMetaData() {}
+void Indexer::search() {}

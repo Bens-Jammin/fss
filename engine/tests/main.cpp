@@ -39,28 +39,28 @@ std::string queryText(sqlite3* db, const char* sql) {
 
 
 TEST_CASE("indexer finds files by extension") {
-    FSSIndexer indexer = FSSIndexer(TEST_DIRECTORY);
-    indexer.build_index();
+    Indexer indexer = Indexer(TEST_DIRECTORY);
+    indexer.build();
 
     CHECK(indexer.queryExtension(".cpp").size() > 5);
     CHECK(indexer.queryExtension(".md").size() == 1);
     CHECK(indexer.queryExtension(".js").empty());
 
-    indexer.done();
 }
 
 TEST_CASE("indexer finds files by exact name") {
     
-    FSSIndexer indexer = FSSIndexer(TEST_DIRECTORY);
-    indexer.build_index();
+    Indexer indexer = Indexer(TEST_DIRECTORY);
+    indexer.build();
     
     CHECK(indexer.queryExact("doctest.h").size() == 1);
-    CHECK(indexer.queryExact("main.cpp").size() == 3);
+    std::vector<string> r = indexer.queryExact("main.cpp"); 
+    for (auto res : r) std::cout << res << " ";
+    std::cout << std::endl;
+    CHECK(r.size() == 3);
     CHECK(indexer.queryExact("Makefile").size() == 2);
     CHECK(indexer.queryExact("main.js").empty());
-    
-    indexer.done();
-}
+    }
     
     
 TEST_CASE("indexers on different root stay independent") {
@@ -82,11 +82,11 @@ TEST_CASE("indexers on different root stay independent") {
         out << "belongs to root B\n";
     }
 
-    FSSIndexer indexerA(rootA.string());
-    indexerA.build_index();
+    Indexer indexerA(rootA.string());
+    indexerA.build();
 
-    FSSIndexer indexerB(rootB.string());
-    indexerB.build_index();
+    Indexer indexerB(rootB.string());
+    indexerB.build();
 
 
     // Sanity: they resolved to different DB files
@@ -104,8 +104,6 @@ TEST_CASE("indexers on different root stay independent") {
     // Cleanup
     fs::remove_all(rootA);
     fs::remove_all(rootB);
-    indexerA.done();
-    indexerB.done();
 }
 
 
@@ -113,7 +111,7 @@ TEST_CASE("indexer handles a nonexistent root") {
     fs::path badRoot = fs::temp_directory_path() / "fss_test_does_not_exist_xyz";
     fs::remove_all(badRoot); // make sure it really doesn't exist
 
-    CHECK_THROWS_AS(FSSIndexer indexer(badRoot.string()), FSSException);
+    CHECK_NOTHROW(Indexer indexer(badRoot.string()));
 }
 
 
@@ -130,18 +128,19 @@ TEST_CASE("indexer skips permission-denied subdirectories without failing the wh
 
     fs::permissions(lockedDir, fs::perms::none, fs::perm_options::replace);
 
-    FSSIndexer indexer(root.string());
-    FSS_RESULT r = indexer.build_index();
+    std::cout << "set perms" << std::endl;
+    Indexer indexer(root.string());
+    FSS_RESULT r = indexer.build();
 
     // overall update should still succeed even though one subdir was unreadable
     CHECK(r.status == FSS_STATUS::Ok);
-
+    std::cout << "ok status" << std::endl;
     // the file we could reach is indexed...
     CHECK(indexer.queryExtension(".marker").size() == 1);
+    std::cout << "deleting now..." << std::endl;
     
     // restore perms so cleanup can actually delete the directory
     fs::permissions(lockedDir, fs::perms::owner_all, fs::perm_options::replace);
-    indexer.done();
     fs::remove_all(root);
 }
 
@@ -151,8 +150,8 @@ TEST_CASE("update is a no-op when nothing changed since last index") {
     fs::create_directories(root);
     { std::ofstream out(root / "file1.txt"); out << "hello\n"; }
 
-    FSSIndexer indexer(root.string());
-    FSS_RESULT first = indexer.build_index();
+    Indexer indexer(root.string());
+    FSS_RESULT first = indexer.build();
     CHECK(first.status == FSS_STATUS::Ok);
 
     size_t countAfterFirst = indexer.queryExtension(".txt").size();
@@ -165,7 +164,6 @@ TEST_CASE("update is a no-op when nothing changed since last index") {
     // index contents should be identical, not duplicated or emptied
     CHECK(indexer.queryExtension(".txt").size() == countAfterFirst);
 
-    indexer.done();
     fs::remove_all(root);
 }
 
@@ -180,8 +178,8 @@ TEST_CASE("update recovers from a corrupted/non-sqlite file at the db path") {
     fs::create_directories(dbPath.parent_path());
     { std::ofstream bogus(dbPath); bogus << "not a real sqlite file"; }
 
-    // FSSIndexer indexer(root.string());
-    CHECK_THROWS_AS(FSSIndexer(root.string()), FSSException);
+    // Indexer indexer(root.string());
+    CHECK_THROWS_AS(Indexer(root.string()), FSSException);
 
     fs::remove_all(root);
 }
@@ -225,10 +223,10 @@ TEST_CASE("check a metadata table is created when an index is made") {
     fs::create_directories(root);
     { std::ofstream out(root / "file1.txt"); out << "hello\n"; }
 
-    FSSIndexer indexer = FSSIndexer(root.string());
-    indexer.build_index();
+    Indexer indexer = Indexer(root.string());
+    indexer.build();
 
-    std::string dbPath = DBPath(root.string());
+    std::string dbPath = DBPath(root.string()).string();
     sqlite3* db = openDB(dbPath);
 
     auto row_count = queryInt(db, "SELECT COUNT(*) FROM index_metadata");
@@ -242,7 +240,6 @@ TEST_CASE("check a metadata table is created when an index is made") {
 
     sqlite3_close(db);
     fs::remove_all(root);
-    indexer.done(); 
 }
 
 
@@ -254,15 +251,14 @@ TEST_CASE("same normalized path (lowercase) is not registered more than once") {
 
     // Create indexer twice with different case variations
     {
-        FSSIndexer indexer1(root.string());
+        Indexer indexer1(root.string());
     }
     {
         std::string rootUpper = root.string();
         for (char& c : rootUpper) {
             if (std::isalpha((unsigned char)c)) c = std::toupper((unsigned char)c);
         }
-        FSSIndexer indexer2(rootUpper);
-        indexer2.done();
+        Indexer indexer2(rootUpper);
     }
 
     // Count occurrences of the normalized path in the register

@@ -7,15 +7,13 @@
 #include <string>
 
 
-bool DBExists(string DBPath) { 
-    std::filesystem::path dbPath = DBPath;
-    return std::filesystem::exists(dbPath); 
+bool DBExists(string dbPath) {
+    return std::filesystem::exists(dbPath);
 }
 
 
-void clearDB(string root) {
-    string path = DBPath(root);
-    fs::remove(path);   
+void clearDB(string dbPath) {
+    std::filesystem::remove(dbPath);
 }
 
 
@@ -51,9 +49,9 @@ void execSQL(sqlite3* db, const char* command) {
     }
 }
 
-sqlite3* openDB(string DBPath) { 
+sqlite3* openDB(string dbPath) {
     sqlite3* db;
-    int returncode = sqlite3_open(DBPath.c_str(), &db);
+    int returncode = sqlite3_open(dbPath.c_str(), &db);
 
     if (returncode != SQLITE_OK) {
         std::string msg = sqlite3_errmsg(db);
@@ -65,9 +63,39 @@ sqlite3* openDB(string DBPath) {
 }
 
 
-void initDB(string root, string DBPath) {
+/// @brief A database needs (re)initialising when it is missing, corrupt, has no
+/// schema yet, or holds no file entries (an empty index must be built).
+bool DBNeedsInit(const string& dbPath) {
+    if (!DBExists(dbPath)) return true;
 
-    sqlite3* db = openDB(DBPath);
+    sqlite3* db = openDB(dbPath);
+    DbGuard guard(db);
+
+    sqlite3_stmt* stmt = nullptr;
+    // prepare fails for a non-sqlite file or a db without the files table
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM files;", -1, &stmt, nullptr) != SQLITE_OK)
+        return true;
+
+    bool empty = true;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        empty = sqlite3_column_int64(stmt, 0) == 0;
+
+    sqlite3_finalize(stmt);
+    return empty;
+}
+
+
+/// @brief Drops every row from `files` so a build starts from a clean slate.
+void clearFilesTable(const string& dbPath) {
+    sqlite3* db = openDB(dbPath);
+    DbGuard guard(db);
+    execSQL(db, "DELETE FROM files;");
+}
+
+
+void initDB(string root, string dbPath) {
+
+    sqlite3* db = openDB(dbPath);
     DbGuard guard(db);
 
 
@@ -99,9 +127,9 @@ void initDB(string root, string DBPath) {
     const char* metadata =
         "INSERT INTO index_metadata (root, last_update) "
         "VALUES (?, ?) "
-        // "ON CONFLICT (id) DO UPDATE SET "
-        // "   root = excluded.root, "             // excluded are the values that tried but failed to be inserted
-        // "   last_update = excluded.last_update";
+        "ON CONFLICT (id) DO UPDATE SET "
+        "   root = excluded.root, "             // excluded are the values that tried but failed to be inserted
+        "   last_update = excluded.last_update";
     ;
 
     execSQL(db, create_index_table);
@@ -126,7 +154,7 @@ void initDB(string root, string DBPath) {
 }
 
 
-void insertFileEntries(const std::vector<FileEntry>& files, string DBPath) {
+void insertFileEntries(const std::vector<FileEntry>& files, string dbPath) {
     const char* insert_sql =
         "INSERT INTO files (id, path, filename, extension, parent_id, is_dir, mtime) "
         "VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -134,7 +162,7 @@ void insertFileEntries(const std::vector<FileEntry>& files, string DBPath) {
         "UPDATE SET mtime = ?;";
 
     
-    sqlite3* db = openDB(DBPath);
+    sqlite3* db = openDB(dbPath);
     DbGuard guard(db);
     
     sqlite3_stmt* stmt = nullptr;
@@ -179,10 +207,10 @@ void insertFileEntries(const std::vector<FileEntry>& files, string DBPath) {
 }
 
 
-void updateEntries(string DBPath, const std::vector<FileEntry>& entries) {
+void updateEntries(string dbPath, const std::vector<FileEntry>& entries) {
     if (entries.empty()) return;
 
-    sqlite3* db = openDB(DBPath);
+    sqlite3* db = openDB(dbPath);
     DbGuard dbGuard(db);
 
     const char* query =
@@ -234,10 +262,8 @@ void updateEntries(string DBPath, const std::vector<FileEntry>& entries) {
 
 
 
-void update_metadata_table(string root) {
-    
-    string path = DBPath(root);
-    sqlite3* db = openDB(path);
+void update_metadata_table(string dbPath, string root) {
+    sqlite3* db = openDB(dbPath);
 
     sqlite3_stmt* stmt = nullptr;
     const char* metadata =
@@ -261,10 +287,9 @@ void update_metadata_table(string root) {
 }
 
 
-std::unordered_map<string, string> fetch_metadata_for(string root) {
+std::unordered_map<string, string> fetch_metadata_for(string dbPath) {
 
-    string path = DBPath(root);
-    sqlite3* db = openDB(path);
+    sqlite3* db = openDB(dbPath);
 
     string query = 
         "SELECT root,last_update " 
