@@ -48,10 +48,16 @@ class Indexer {
         /// @return `true` if the config file exists
         bool configExists() { return fs::exists( configPath(root) ); }
 
+        FSS_RESULT permanently_delete();
     public:
         Indexer(string root);
+        ~Indexer() { permanently_delete(); }
 
-        // void build();
+
+        /// @brief Permanently deletes the index data for the index.
+        /// @note This should ONLY be called if you want it ALL gone, or for tests.
+        void destroy() { permanently_delete(); }
+
 
         void refresh();
 

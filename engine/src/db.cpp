@@ -123,14 +123,13 @@ void initDB(string root, string dbPath) {
         "CREATE INDEX IF NOT EXISTS idx_files_parent ON files(parent_id); "
         "CREATE INDEX IF NOT EXISTS idx_files_extension ON files(extension);";
 
-        
+
     const char* metadata =
-        "INSERT INTO index_metadata (root, last_update) "
-        "VALUES (?, ?) "
+        "INSERT INTO index_metadata (id, root, last_update) "
+        "VALUES (1, ?, ?) "
         "ON CONFLICT (id) DO UPDATE SET "
         "   root = excluded.root, "             // excluded are the values that tried but failed to be inserted
         "   last_update = excluded.last_update";
-    ;
 
     execSQL(db, create_index_table);
     execSQL(db, create_metadata_table);
@@ -207,6 +206,10 @@ void insertFileEntries(const std::vector<FileEntry>& files, string dbPath) {
 }
 
 
+/// @brief Refreshes rows that already exist in `files`, matching on path.
+/// @note UPDATE-only: new paths are not inserted and vanished paths are not
+/// deleted, so additions/removals never show up until a full build(). See the
+/// warning on Indexer::update() for the two options to address this.
 void updateEntries(string dbPath, const std::vector<FileEntry>& entries) {
     if (entries.empty()) return;
 

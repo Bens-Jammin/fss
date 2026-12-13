@@ -19,8 +19,7 @@ Indexer::Indexer(string root) : root(root), dbPath(DBPath(root).string()), debug
     std::error_code ec;
     fs::create_directories(indexRoot, ec);
     if (ec) {
-        std::cerr << "Failed to create directories: " << ec.message() << '\n';
-        return;
+        throw FSSException(FSS_STATUS::OtherErr,"Could not create directory: "+ ec.message());
     }
 
     // 2. Create the schema when the db is missing/corrupt/uninitialised, then
@@ -49,6 +48,29 @@ Indexer::Indexer(string root) : root(root), dbPath(DBPath(root).string()), debug
             throw FSSException(res.status, res.message);
     }
 }
+
+
+// indexer.cpp
+/// @brief Permanently deletes all appdata for this index (db + config).
+/// Does not touch the indexed root. The Indexer is unusable afterwards.
+FSS_RESULT Indexer::permanently_delete() {
+    std::error_code ec;
+    std::string errors;
+
+    const fs::path indexRoot = indexContentPath(root);
+    const fs::path config    = configPath(root);
+
+    fs::remove_all(indexRoot, ec);
+    if (ec) errors += "index dir: " + ec.message() + "; ";
+
+    fs::remove(config, ec);   // returns false without error if already gone
+    if (ec) errors += "config: " + ec.message() + "; ";
+
+    if (!errors.empty())
+        return {FSS_STATUS::OtherErr, "Failed to delete index data: " + errors};
+    return {FSS_STATUS::Ok, ""};
+}
+
 
 /// @brief Builds the index.
 /// @throws `filesystem_error` if the root does not exist

@@ -110,7 +110,20 @@ void updateDir(string root, std::unordered_map<string, int64_t>& mtimes, std::ve
 
 
 /// @brief reindexes the tree
-/// @attention This needs to be updated at some point! Not efficient
+///
+/// @warning Known limitation: this does not handle files being added or
+/// removed. updateEntries() only runs `UPDATE ... WHERE path = ?`, so a path
+/// that is new to the db is skipped and a path that vanished stays in the db.
+/// In practice the index only changes after a full build(). Two ways to fix:
+///   1. Rebuild on change: this function already walks the entire tree as soon
+///      as the root mtime differs, so just call build() in that branch.
+///      Simplest and correct, costs a full rebuild on every change.
+///   2. True upsert: INSERT ... ON CONFLICT(path) DO UPDATE in updateEntries(),
+///      plus a delete pass for paths not seen during the walk (needs a seen-set
+///      or a snapshot table). Faster on large trees, more code.
+/// Change detection also compares whole-second mtimes, so a change landing in
+/// the same second as the last build is invisible. Revisit when update() is
+/// rewritten.
 FSS_RESULT Indexer::update() {
 
     if (!fs::exists(this->root)) {
