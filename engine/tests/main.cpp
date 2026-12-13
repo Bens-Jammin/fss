@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <string>
 #include "doctest.h"
+#include "nlohmann/json.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -83,10 +84,10 @@ TEST_CASE("indexer finds files by extension") {
     Indexer indexer(root.string());
     CHECK(indexer.build().status == FSS_STATUS::Ok);
 
-    CHECK(indexer.queryExtension(".cpp").size() == 6);
-    CHECK(indexer.queryExtension(".md").size() == 1);
-    CHECK(indexer.queryExtension(".js").size() == 1);
-    CHECK(indexer.queryExtension(".rs").empty());
+    CHECK(indexer.search(".cpp").size() == 6);
+    CHECK(indexer.search(".md").size() == 1);
+    CHECK(indexer.search(".js").size() == 1);
+    CHECK(indexer.search(".rs").empty());
 
     forceRemoveAll(root);
 }
@@ -101,10 +102,10 @@ TEST_CASE("indexer finds files by exact name") {
     {
         Indexer indexer(root.string());
         
-        CHECK(indexer.queryExact("doctest.h").size() == 1);
-        CHECK(indexer.queryExact("main.cpp").size() == 3);
-        CHECK(indexer.queryExact("Makefile").size() == 2);
-        CHECK(indexer.queryExact("main.js").empty());
+        CHECK(indexer.search("doctest.h").size() == 1);
+        CHECK(indexer.search("main.cpp").size() == 3);
+        CHECK(indexer.search("Makefile").size() == 2);
+        CHECK(indexer.search("main.js").empty());
     }
     forceRemoveAll(root);
 }
@@ -139,12 +140,12 @@ TEST_CASE("indexers on different root stay independent") {
     CHECK(DBPath(rootA.string()) != DBPath(rootB.string()));
 
     // Each indexer finds its own file...
-    CHECK(indexerA.queryExtension(".rootA_marker").size() == 1);
-    CHECK(indexerB.queryExtension(".rootB_marker").size() == 1);
+    CHECK(indexerA.search(".rootA_marker").size() == 1);
+    CHECK(indexerB.search(".rootB_marker").size() == 1);
 
     // ...and does NOT see the other root's file
-    CHECK(indexerA.queryExtension(".rootB_marker").empty());
-    CHECK(indexerB.queryExtension(".rootA_marker").empty());
+    CHECK(indexerA.search(".rootB_marker").empty());
+    CHECK(indexerB.search(".rootA_marker").empty());
 
 
     // Cleanup
@@ -185,7 +186,7 @@ TEST_CASE("indexer skips permission-denied subdirectories without failing the wh
         CHECK(r.status == FSS_STATUS::Ok);
 
         // the file we could reach is indexed
-        markerCount = static_cast<int>(indexer.queryExtension(".marker").size());
+        markerCount = static_cast<int>(indexer.search(".marker").size());
     }
     CHECK(markerCount == 1);
 
@@ -204,7 +205,7 @@ TEST_CASE("update is a no-op when nothing changed since last index") {
     FSS_RESULT first = indexer.build();
     CHECK(first.status == FSS_STATUS::Ok);
 
-    size_t countAfterFirst = indexer.queryExtension(".txt").size();
+    size_t countAfterFirst = indexer.search(".txt").size();
 
     // run again immediately, nothing on disk changed
     FSS_RESULT second = indexer.update();
@@ -212,7 +213,7 @@ TEST_CASE("update is a no-op when nothing changed since last index") {
 
     
     // index contents should be identical, not duplicated or emptied
-    CHECK(indexer.queryExtension(".txt").size() == countAfterFirst);
+    CHECK(indexer.search(".txt").size() == countAfterFirst);
 
     forceRemoveAll(root);
 }
@@ -232,7 +233,7 @@ TEST_CASE("a corrupt/non-sqlite file at the db path is discarded and rebuilt") {
 
     CHECK(DBExists(dbPath.string()));
     CHECK_FALSE(DBNeedsInit(dbPath.string()));
-    CHECK(indexer.queryExtension(".txt").size() == 1);
+    CHECK(indexer.search(".txt").size() == 1);
 
     sqlite3* db = openDB(dbPath.string());
     CHECK(queryText(db, "PRAGMA integrity_check;") == "ok");
@@ -251,8 +252,8 @@ TEST_CASE("ffi handle reuses one index and queries never update it") {
     fss_handle* handle = fss_open(root.string().c_str());
     REQUIRE(handle != nullptr);
 
-    auto query = [&](void) {
-        char* raw = fss_handle_query_extension(handle, ".marker");
+    auto query = [&](const std::string& text) {
+        char* raw = fss_search(handle, text.c_str());
         REQUIRE(raw != nullptr);
         std::string results(raw);
         fss_free(raw);
@@ -260,16 +261,16 @@ TEST_CASE("ffi handle reuses one index and queries never update it") {
     };
 
     // opening a cold index builds it, so the first query already sees the file
-    CHECK(query().find("first.marker") != std::string::npos);
+    CHECK(query(".marker").find("first.marker") != std::string::npos);
 
     // a file added after opening is invisible until an explicit update: the
     // query must neither rebuild nor error on the now-stale index
     { std::ofstream out(root / "second.marker"); out << "two\n"; }
-    CHECK(query().find("second.marker") == std::string::npos);
+    CHECK(query(".marker").find("second.marker") == std::string::npos);
 
     // an explicit update is allowed and does not disturb the handle
     fss_handle_update(handle);
-    CHECK(query().find("first.marker") != std::string::npos);
+    CHECK(query(".marker").find("first.marker") != std::string::npos);
 
     fss_close(handle);
     forceRemoveAll(root);
@@ -346,19 +347,55 @@ TEST_CASE("same normalized path (lowercase) is not registered more than once") {
 }
 
 
+TEST_CASE("a new index is created with the default config structure") {
+    fs::path root = makeTempRoot("fss_test_config_defaults");
+
+    Indexer indexer(root.string());
+
+    std::ifstream in(configPath(root));
+    REQUIRE(in.is_open());
+    nlohmann::json cfg = nlohmann::json::parse(in, nullptr, false);
+
+    REQUIRE_FALSE(cfg.is_discarded());
+    CHECK(cfg["version"] == 2); // defaults say 1, the v1->v2 migration bumps it
+    CHECK(cfg["blacklist"] == nlohmann::json({"target", "node_modules", ".git"}));
+
+    forceRemoveAll(root);
+}
+
+
+TEST_CASE("config defaults never overwrite values the user already set") {
+    fs::path root = makeTempRoot("fss_test_config_keep");
+    fs::create_directories(configPath(root).parent_path());
+    { std::ofstream out(configPath(root)); out << R"({"version": 42, "theme": "dark"})"; }
+
+    Indexer indexer(root.string());
+
+    std::ifstream in(configPath(root));
+    REQUIRE(in.is_open());
+    nlohmann::json cfg = nlohmann::json::parse(in, nullptr, false);
+
+    REQUIRE_FALSE(cfg.is_discarded());
+    CHECK(cfg["version"] == 42);        // existing value wins
+    CHECK(cfg["theme"] == "dark");      // unrelated key survives
+    CHECK(cfg["blacklist"].is_array()); // missing key still gets the default
+
+    forceRemoveAll(root);
+}
+
+
 TEST_CASE("an empty root builds an empty index without errors") {
     fs::path root = makeTempRoot("fss_test_empty_root");
 
     Indexer indexer(root.string());
     CHECK(indexer.build().status == FSS_STATUS::Ok);
 
-    CHECK(indexer.queryExtension(".txt").empty());
-    CHECK(indexer.queryExact("anything").empty());
-    CHECK(indexer.querySubstr("anything").empty());
+    CHECK(indexer.search("anything").empty());
 
-    auto meta = indexer.metadata();
-    CHECK(meta["root"] == root.string());
-    CHECK(std::stoll(meta["last_update"]) > 0);
+    // still writes index_metadata even with nothing to index
+    sqlite3* db = openDB(DBPath(root.string()).string());
+    CHECK(queryText(db, "SELECT root FROM index_metadata WHERE id = 1") == root.string());
+    sqlite3_close(db);
 
     forceRemoveAll(root);
 }
@@ -372,16 +409,16 @@ TEST_CASE("rebuilding the same root does not duplicate or lose entries") {
     Indexer indexer(root.string());
 
     CHECK(indexer.build().status == FSS_STATUS::Ok);
-    CHECK(indexer.queryExtension(".txt").size() == 2);
+    CHECK(indexer.search(".txt").size() == 2);
 
     // build() starts from a clean table, so a second build must be stable
     CHECK(indexer.build().status == FSS_STATUS::Ok);
-    CHECK(indexer.queryExtension(".txt").size() == 2);
+    CHECK(indexer.search(".txt").size() == 2);
 
     // a second indexer on the same root sees the same rows, not copies
     Indexer second(root.string());
     CHECK(second.build().status == FSS_STATUS::Ok);
-    CHECK(indexer.queryExtension(".txt").size() == 2);
+    CHECK(indexer.search(".txt").size() == 2);
 
     forceRemoveAll(root);
 }
@@ -418,10 +455,10 @@ TEST_CASE("substring query matches anywhere in the name, case-insensitively") {
 
     Indexer indexer(root.string());
 
-    CHECK(indexer.querySubstr("summary").size() == 2);
-    CHECK(indexer.querySubstr("SUMMARY").size() == 2);
-    CHECK(indexer.querySubstr("draft").size() == 1);
-    CHECK(indexer.querySubstr("missing").empty());
+    CHECK(indexer.search("summary").size() == 2);
+    CHECK(indexer.search("SUMMARY").size() == 2);
+    CHECK(indexer.search("draft").size() == 1);
+    CHECK(indexer.search("missing").empty());
 
     forceRemoveAll(root);
 }

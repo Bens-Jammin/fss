@@ -39,38 +39,10 @@ extern "C" void fss_handle_update(fss_handle* handle) noexcept {
 
 
 
-extern "C" char* fss_handle_query_for(fss_handle* handle, const char* name) noexcept {
+extern "C" char* fss_search(fss_handle* handle, const char* msg) noexcept {
     if (handle == nullptr) return nullptr;
     try {
-        auto results = handle->index.queryExact(name);
-
-        std::ostringstream oss;
-        for (auto& r : results) oss << r << '\n';
-        return to_owned_cstr(oss.str());
-    } catch (...) {
-        return nullptr;
-    }
-}
-
-
-extern "C" char* fss_handle_query_like(fss_handle* handle, const char* pattern) noexcept {
-    if (handle == nullptr) return nullptr;
-    try {
-        auto results = handle->index.querySubstr(pattern);
-
-        std::ostringstream oss;
-        for (auto& r : results) oss << r << '\n';
-        return to_owned_cstr(oss.str());
-    } catch (...) {
-        return nullptr;
-    }
-}
-
-
-extern "C" char* fss_handle_query_extension(fss_handle* handle, const char* ext) noexcept {
-    if (handle == nullptr) return nullptr;
-    try {
-        auto results = handle->index.queryExtension(ext);
+        auto results = handle->index.search(msg);
 
         std::ostringstream oss;
         for (auto& r : results) oss << r << '\n';
@@ -84,7 +56,7 @@ extern "C" char* fss_handle_query_extension(fss_handle* handle, const char* ext)
 extern "C" char* fetch_index_metadata(fss_handle* handle) noexcept {
     if (handle == nullptr) return nullptr;
     try {
-        std::unordered_map<std::string, std::string> metadata = handle->index.metadata();
+        std::unordered_map<std::string, std::string> metadata = handle->index.fetchMetaData();
 
         std::ostringstream oss;
         for (const auto& [key, value] : metadata) {

@@ -2,7 +2,7 @@
 #include <vector>
 #include "db.hpp"
 
-std::vector<string> Indexer::queryExtension(const char* name) { 
+std::vector<string> Indexer::queryExtension(const char* name) const { 
 
     sqlite3* db = openDB(this->dbPath);
     if (db == nullptr) {
@@ -38,7 +38,7 @@ std::vector<string> Indexer::queryExtension(const char* name) {
 }
 
 
-std::vector<string> Indexer::queryExact(const char* name) { 
+std::vector<string> Indexer::queryExact(const char* name) const { 
 
     sqlite3* db = openDB(this->dbPath);
     if (db == nullptr) {
@@ -76,7 +76,7 @@ std::vector<string> Indexer::queryExact(const char* name) {
 }
 
 
-std::vector<string> Indexer::querySubstr(const char* name) {
+std::vector<string> Indexer::querySubstr(const char* name) const {
     
     sqlite3* db = openDB(this->dbPath);
     if (db == nullptr) {
@@ -114,5 +114,5 @@ std::vector<string> Indexer::querySubstr(const char* name) {
 }
 
 
-std::vector<string> Indexer::queryFuzzy(string name) { return {""}; }
+std::vector<string> Indexer::queryFuzzy(string name) const { return {""}; }
 

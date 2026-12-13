@@ -6,6 +6,7 @@
 #include <iostream>
 #include <sqlite3.h>
 #include <string>
+#include <unordered_set>
 #include <unordered_map>
 #include <vector>
 
@@ -49,7 +50,34 @@ class Indexer {
         bool configExists() { return fs::exists( configPath(root) ); }
 
         FSS_RESULT permanently_delete();
-    public:
+
+        /// @brief Updates a single key in this index's config.json.
+        /// @param key plain string key; creates it when missing
+        /// @param value the JSON value to store
+        /// @return `Ok` on success, `OtherErr` when the file cannot be written
+        /// @note A missing, empty or corrupt config file is treated as an empty
+        ///       object, so the first call creates a valid one.
+        /// @note Scalars are overwritten. If the key already holds a list, the
+        ///       value is appended instead; empty strings are not appended.
+        ///       Seed a list with the vector<string> overload below.
+        FSS_RESULT update_config(const string& key, const string& value);
+        FSS_RESULT update_config(const string& key, const char* value);
+        FSS_RESULT update_config(const string& key, bool value);
+        FSS_RESULT update_config(const string& key, int value);
+        FSS_RESULT update_config(const string& key, int64_t value);
+        FSS_RESULT update_config(const string& key, double value);
+        
+        /// @brief Replaces `key` with a JSON list of strings (empty list allowed).
+        /// @note Use this to create/seed a list, then grow it with the
+        ///       single-value overloads, which append to existing lists.
+        FSS_RESULT update_config(const string& key, const std::vector<string>& values);
+        
+        std::unordered_map<string, string> metadata() const;
+        std::vector<string> queryExtension(const char* name) const;
+        std::vector<string> queryExact(const char* name) const;
+        std::vector<string> querySubstr(const char* name) const;
+        std::vector<string> queryFuzzy(string name) const;
+    public: 
         Indexer(string root);
         ~Indexer() { permanently_delete(); }
 
@@ -58,21 +86,17 @@ class Indexer {
         /// @note This should ONLY be called if you want it ALL gone, or for tests.
         void destroy() { permanently_delete(); }
 
+        std::unordered_set<string> blacklist() const; 
+
 
         void refresh();
 
-        void fetchMetaData();
+        std::unordered_map<string,string> fetchMetaData() const;
         
-        void search();
+        std::vector<string> search(const string& text) const;
 
         // FSS_STATUS build()
         FSS_RESULT build();
         FSS_RESULT update();
         void done();
-
-        std::unordered_map<string, string> metadata();
-        std::vector<string> queryExtension(const char* name);
-        std::vector<string> queryExact(const char* name);
-        std::vector<string> querySubstr(const char* name);
-        std::vector<string> queryFuzzy(string name);
 };

@@ -1,6 +1,7 @@
 #include "fss/fss.hpp"
 #include "settings.hpp"
 #include <chrono>
+#include <unordered_set>
 
 using string = std::string;
 namespace fs = std::filesystem;
@@ -72,9 +73,7 @@ void FSCrawl(fs::directory_entry node, int parentID, int& nextID, std::vector<Fi
     }
 }
 
-bool FSCrawl(fs::path rootDir, std::vector<FileEntry>& entries) {
-
-    Blacklist blacklist = load_blacklist();
+bool FSCrawl(fs::path rootDir, std::vector<FileEntry>& entries, std::unordered_set<string> blacklist) {
 
     int nextID = 0;
     std::error_code err;
