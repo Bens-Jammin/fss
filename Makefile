@@ -46,6 +46,43 @@ endif
 
 CLEAN_CMD = rm -rf $(BUILD_DIR)
 
+# ---------------- makeci wrapper ----------------
+# Pipes build/test output through makeci.py for a CI-style pipeline view.
+# Binaries (run, run-tui, ...) are executed directly afterwards so they keep the terminal.
+# Skip with: make NOCI=1 <target>
+PYTHON ?= python3
+MAKECI ?= ../tui-ci/makeci.py
+
+define NL
+
+
+endef
+EXEC_all       = $(RUN_CMD)
+EXEC_run       = $(RUN_CMD)
+EXEC_run-bench = $(RUN_BENCH_CMD)
+EXEC_run-tui   = $(TUI_BIN)
+EXEC_run-cli   = $(CLI_BIN)
+
+# Only use the pipeline view if the script and python are actually available;
+# otherwise fall back to plain make so the build never depends on it.
+HAVE_CI := $(and $(wildcard $(MAKECI)),$(shell command -v $(PYTHON) 2>/dev/null))
+
+ifeq ($(or $(INNER),$(NOCI),$(filter help,$(MAKECMDGOALS)),$(if $(HAVE_CI),,1)),)
+
+GOALS    := $(or $(MAKECMDGOALS),all)
+CI_GOALS := $(strip $(patsubst all,build test,$(patsubst run,build test,$(patsubst run-bench,bench,$(patsubst run-tui,tui,$(patsubst run-cli,cli,$(GOALS)))))))
+
+.PHONY: __ci $(GOALS)
+
+__ci:
+	@$(PYTHON) $(MAKECI) -- $(MAKE) INNER=1 --no-print-directory $(CI_GOALS)
+	$(foreach g,$(GOALS),$(EXEC_$(g))$(NL))
+
+$(GOALS): __ci
+	@:
+
+else
+
 .PHONY: all build test run clean lib bench run-bench rust-tui rust-cli tui cli run-tui run-cli help
 
 all: build test run
@@ -63,7 +100,7 @@ $(TEST_RUNNER_PATH): $(LIB_OBJS) $(TEST_SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -I$(TESTS_DIR) $(LIB_OBJS) $(TEST_SRCS) -o $@ $(LDLIBS)
 
-run: build
+run: build test
 	$(RUN_CMD)
 
 $(BUILD_DIR)/%.o: $(CPP_DIR)/%.cpp
@@ -116,3 +153,6 @@ help:
 	@echo "make cli        - build the Rust CLI frontend"
 	@echo "make run-cli    - build and run the Rust CLI frontend"
 	@echo "make clean      - clean C++ and Rust build artifacts"
+	@echo "make NOCI=1 ... - skip the makeci pipeline view"
+
+endif
