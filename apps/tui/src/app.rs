@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Instant};
 
 use edtui::{EditorEventHandler, EditorState};
 use ratatui::widgets::ListState;
@@ -50,6 +50,10 @@ pub struct App {
     pub banner: Option<Banner>,
     pub options_path: Option<PathBuf>,
     pub options_selected: usize,
+    /// Input has changed since the last query and still needs a search.
+    pub search_dirty: bool,
+    /// When the input last changed; the debounce window starts here.
+    pub last_edit: Instant,
 }
 
 impl App {
@@ -67,12 +71,23 @@ impl App {
             banner: None,
             options_path: None,
             options_selected: 0,
+            search_dirty: false,
+            last_edit: Instant::now(),
         }
 
     }
 
+    /// Records that the input changed. The event loop turns this into a query
+    /// once typing has paused for the debounce window, so a burst of keys costs
+    /// one search instead of one per keystroke.
+    pub fn mark_dirty(&mut self) {
+        self.search_dirty = true;
+        self.last_edit = Instant::now();
+    }
+
     pub fn submit(&mut self) {
         self.results = self.index.search_for(&self.input);
+        self.search_dirty = false;
         // self.input.clear();
         self.banner = None;
         if self.results.is_empty() {

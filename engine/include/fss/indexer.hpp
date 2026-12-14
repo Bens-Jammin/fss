@@ -76,7 +76,10 @@ class Indexer {
         std::vector<string> queryFuzzy(string name) const;
     public: 
         Indexer(string root);
-        ~Indexer() { permanently_delete(); }
+
+        /// @note Closing an index keeps its data: dropping an Indexer must not
+        ///       throw away a crawl. Use destroy() to remove it on purpose.
+        ~Indexer() = default;
 
 
         /// @brief Permanently deletes the index data for the index.

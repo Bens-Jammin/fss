@@ -114,6 +114,18 @@ namespace {
             changed = true;
         }
 
+        // v2 -> v3: indexes built before this version never knew about the
+        // build/tooling directories below, so add them to existing configs.
+        if (config.value("version", 0) < 3) {
+            auto& list = config["blacklist"];
+            if (!list.is_array()) list = json::array();
+            for (const char* name : {".cargo", ".rustup", ".vscode", ".local"})
+                if (std::find(list.begin(), list.end(), name) == list.end())
+                    list.push_back(name);
+            config["version"] = 3;
+            changed = true;
+        }
+
         if (!changed) return {FSS_STATUS::Ok, ""};
         return write_config_object(path, config);
     }

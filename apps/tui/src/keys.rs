@@ -6,6 +6,22 @@ use edtui::{EditorState, Lines};
 
 use crate::app::{App, AppSignal, Banner, BannerType, Mode};
 
+/// A single character matches most of the index, which is the slowest possible
+/// query, so only search once there is something to narrow down.
+const MIN_QUERY_CHARS: usize = 2;
+
+/// Queues a debounced search for the current input, or clears the list when the
+/// query is too short to be useful.
+fn queue_search(app: &mut App) {
+    if app.input.trim().chars().count() < MIN_QUERY_CHARS {
+        app.results.clear();
+        app.list_state.select(None);
+        app.search_dirty = false;
+        return;
+    }
+    app.mark_dirty();
+}
+
 
 
 pub(crate) fn handle_configuring_key(
@@ -72,17 +88,11 @@ pub(crate) fn handle_browsing_key(
         }
         KeyCode::Char(c) => {
             app.input.push(c);
-            if !app.input.trim().is_empty() {
-                app.submit();
-                app.list_state.select(Some(0));
-            }
+            queue_search(app);
         }
         KeyCode::Backspace => {
             app.input.pop();
-            if !app.input.trim().is_empty() {
-                app.submit();
-                app.list_state.select(Some(0));
-            }
+            queue_search(app);
         }
 
         _ => {}

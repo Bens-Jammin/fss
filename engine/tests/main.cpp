@@ -357,8 +357,8 @@ TEST_CASE("a new index is created with the default config structure") {
     nlohmann::json cfg = nlohmann::json::parse(in, nullptr, false);
 
     REQUIRE_FALSE(cfg.is_discarded());
-    CHECK(cfg["version"] == 2); // defaults say 1, the v1->v2 migration bumps it
-    CHECK(cfg["blacklist"] == nlohmann::json({"target", "node_modules", ".git"}));
+    CHECK(cfg["version"] == 3); // defaults say 1, the migrations bump it to 3
+    CHECK(cfg["blacklist"] == nlohmann::json({"target", "node_modules", ".git", ".cargo", ".rustup", ".vscode", ".local"}));
 
     forceRemoveAll(root);
 }

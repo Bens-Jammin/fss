@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::time::Duration;
 
 mod app;
 mod keys;
@@ -21,6 +22,13 @@ use ratatui::{
     backend::{Backend, CrosstermBackend},
     Terminal,
 };
+
+/// How long typing must pause before the pending search runs. 60 ms coalesces
+/// key repeat and fast bursts; it does not slow down deliberate typing.
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(50);
+
+/// Event poll interval. Bounds how late a debounced search can fire.
+const EVENT_POLL: Duration = Duration::from_millis(15);
 
 /// Root of the index is taken from `FSS_ROOT`, falling back to the current
 /// directory. The index is opened once here and reused for every keystroke.
@@ -86,24 +94,41 @@ fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: App) -> io::Result<(
 where
     std::io::Error: From<<B as Backend>::Error>,
 {
+    // Redraw only when something changed, so an idle TUI does no work.
+    let mut needs_draw = true;
+
     loop {
-        terminal.draw(|f| ui(f, &mut app))?;
+        if needs_draw {
+            terminal.draw(|f| ui(f, &mut app))?;
+            needs_draw = false;
+        }
 
-        if let Event::Key(key) = event::read()? {
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
+        // Poll instead of blocking: a typed character only marks the input
+        // dirty, and the search runs here once typing pauses.
+        if event::poll(EVENT_POLL)? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind != KeyEventKind::Press {
+                    continue;
+                }
 
-            match app.mode {
-                Mode::Configuring => handle_configuring_key(key, &mut app)?,
-                Mode::Editing => handle_editing_key(key, &mut app)?,
-                Mode::Options => handle_options_key(key, &mut app)?,
-                Mode::Browsing => {
-                    if let AppSignal::Quit = handle_browsing_key(key, &mut app)? {
-                        return Ok(());
+                match app.mode {
+                    Mode::Configuring => handle_configuring_key(key, &mut app)?,
+                    Mode::Editing => handle_editing_key(key, &mut app)?,
+                    Mode::Options => handle_options_key(key, &mut app)?,
+                    Mode::Browsing => {
+                        if let AppSignal::Quit = handle_browsing_key(key, &mut app)? {
+                            return Ok(());
+                        }
                     }
                 }
+
+                needs_draw = true;
             }
+        }
+
+        if app.search_dirty && app.last_edit.elapsed() >= SEARCH_DEBOUNCE {
+            app.submit();
+            needs_draw = true;
         }
     }
 }
