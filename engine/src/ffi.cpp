@@ -1,5 +1,6 @@
 // C ABI (extern"C") layer exposing the indexer (init/update/query/metadata) to other languages
 #include "ffi.h"
+#include "db.hpp"
 #include "fss/fss.hpp"
 #include <cstring>
 #include <cstdlib>
@@ -14,11 +15,30 @@ char* to_owned_cstr(const std::string& s) {
     return output;
 }
 
+char* paths_to_cstr(const std::vector<std::string>& paths) {
+    std::ostringstream oss;
+    for (const auto& p : paths) {
+        if (!p.empty()) oss << p << '\n';
+    }
+    return to_owned_cstr(oss.str());
+}
+
 } // namespace
 
 struct fss_handle {
     Indexer index;
 };
+
+
+extern "C" bool fss_needs_build(const char* root) noexcept {
+    if (root == nullptr) return false;
+    try {
+        return DBNeedsInit(DBPath(root).string());
+    } catch (...) {
+        // Unknown state: let fss_open() surface the real error.
+        return true;
+    }
+}
 
 
 extern "C" fss_handle* fss_open(const char* root) noexcept {
@@ -47,6 +67,36 @@ extern "C" char* fss_search(fss_handle* handle, const char* msg) noexcept {
         std::ostringstream oss;
         for (auto& r : results) oss << r << '\n';
         return to_owned_cstr(oss.str());
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+
+extern "C" char* fss_handle_query_for(fss_handle* handle, const char* name) noexcept {
+    if (handle == nullptr || name == nullptr) return nullptr;
+    try {
+        return paths_to_cstr(handle->index.queryExact(name));
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+
+extern "C" char* fss_handle_query_like(fss_handle* handle, const char* pattern) noexcept {
+    if (handle == nullptr || pattern == nullptr) return nullptr;
+    try {
+        return paths_to_cstr(handle->index.querySubstr(pattern));
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+
+extern "C" char* fss_handle_query_extension(fss_handle* handle, const char* ext) noexcept {
+    if (handle == nullptr || ext == nullptr) return nullptr;
+    try {
+        return paths_to_cstr(handle->index.queryExtension(ext));
     } catch (...) {
         return nullptr;
     }

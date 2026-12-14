@@ -73,9 +73,6 @@ class Indexer {
         FSS_RESULT update_config(const string& key, const std::vector<string>& values);
         
         std::unordered_map<string, string> metadata() const;
-        std::vector<string> queryExtension(const char* name) const;
-        std::vector<string> queryExact(const char* name) const;
-        std::vector<string> querySubstr(const char* name) const;
         std::vector<string> queryFuzzy(string name) const;
     public: 
         Indexer(string root);
@@ -88,12 +85,21 @@ class Indexer {
 
         std::unordered_set<string> blacklist() const; 
 
-
+        /// @todo Update using a merkle tree ???
         void refresh();
 
         std::unordered_map<string,string> fetchMetaData() const;
         
         std::vector<string> search(const string& text) const;
+
+        /// @brief Paths whose filename matches `name` exactly (case-insensitive).
+        std::vector<string> queryExact(const char* name) const;
+
+        /// @brief Paths whose filename contains `name` as a substring (case-insensitive).
+        std::vector<string> querySubstr(const char* name) const;
+
+        /// @brief Paths whose extension matches `name` exactly.
+        std::vector<string> queryExtension(const char* name) const;
 
         // FSS_STATUS build()
         FSS_RESULT build();

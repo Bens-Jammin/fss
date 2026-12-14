@@ -12,6 +12,7 @@ pub struct fss_handle {
 }
 
 extern "C" {
+    fn fss_needs_build(root: *const c_char) -> bool;
     fn fss_open(root: *const c_char) -> *mut fss_handle;
     fn fss_handle_update(h: *mut fss_handle);
 
@@ -52,6 +53,19 @@ pub struct Index {
 }
 
 impl Index {
+    /// True when [`Index::open`] for `root` would have to crawl and build the
+    /// index from scratch (missing, corrupt or empty database). Frontends use
+    /// this to warn before the slow build starts. Performs no writes.
+    pub fn needs_build(root: &Path) -> bool {
+        let Some(root_str) = root.to_str() else {
+            return false;
+        };
+        let Ok(c_root) = CString::new(root_str) else {
+            return false;
+        };
+        unsafe { fss_needs_build(c_root.as_ptr()) }
+    }
+
     /// Open/create the index for `root`, building it if it does not exist.
     /// Does NOT run an update — call [`Index::update`] explicitly.
     pub fn open(root: &Path) -> Result<Self, FssError> {

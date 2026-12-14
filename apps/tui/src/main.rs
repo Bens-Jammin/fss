@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 mod app;
@@ -36,6 +36,18 @@ fn resolve_root() -> PathBuf {
 
 fn main() -> io::Result<()> {
     let root = resolve_root();
+
+    // Opening a cold index crawls the whole tree before the TUI can draw.
+    // Say so first, so the terminal doesn't just sit there.
+    let building = Index::needs_build(&root);
+    if building {
+        print!(
+            "building index for {} ... this can take a few minutes\n",
+            root.display()
+        );
+        io::stdout().flush()?;
+    }
+
     let index = match Index::open(&root) {
         Ok(index) => index,
         Err(e) => {
@@ -43,6 +55,10 @@ fn main() -> io::Result<()> {
             std::process::exit(1);
         }
     };
+
+    if building {
+        println!("index ready.");
+    }
 
     // --- terminal setup ---
     enable_raw_mode()?;

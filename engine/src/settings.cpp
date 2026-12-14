@@ -102,27 +102,27 @@ bool is_blacklisted(const fs::path& p, const Blacklist& bl) {
     return bl.count(p.filename().string()) > 0;
 }
 
-void blacklist(const std::string& name) {
-    if (name.empty()) return;
+// void blacklist(const std::string& name) {
+//     if (name.empty()) return;
 
-    fs::create_directories(INDEX_CONFIG.parent_path());
-    json config = json::object();
-    std::ifstream in(INDEX_CONFIG);
-    if (in.is_open()) {
-        config = json::parse(in, nullptr, false);
-        if (config.is_discarded() || !config.is_object()) config = json::object();
-    }
-    in.close();
+//     fs::create_directories(INDEX_CONFIG.parent_path());
+//     json config = json::object();
+//     std::ifstream in(INDEX_CONFIG);
+//     if (in.is_open()) {
+//         config = json::parse(in, nullptr, false);
+//         if (config.is_discarded() || !config.is_object()) config = json::object();
+//     }
+//     in.close();
 
-    auto& list = config["blacklist"];
-    if (!list.is_array()) list = json::array();
+//     auto& list = config["blacklist"];
+//     if (!list.is_array()) list = json::array();
 
-    // find if already exists
-    for (const auto& v : list)
-        if (v.is_string() && v.get<std::string>() == name) return;
-    list.push_back(name);
+//     // find if already exists
+//     for (const auto& v : list)
+//         if (v.is_string() && v.get<std::string>() == name) return;
+//     list.push_back(name);
 
-    std::ofstream out(INDEX_CONFIG);
-    if (!out.is_open()) return;
-    out << config.dump(2);
-}
+//     std::ofstream out(INDEX_CONFIG);
+//     if (!out.is_open()) return;
+//     out << config.dump(2);
+// }

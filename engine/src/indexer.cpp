@@ -87,7 +87,7 @@ namespace {
     json default_config() {
         return {
             {"version", 1},
-            {"blacklist", { "target", "node_modules", ".git", }},
+            {"blacklist", { "target", "node_modules", ".git", ".cargo", ".rustup", ".vscode", ".local"}},
         };
     }
 
