@@ -1,0 +1,182 @@
+name: PR Benchmark Regression
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  bench-regression:
+    name: WideDeep find regression (base vs PR)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Regression gate: PR median must not be more than this fraction slower than base.
+      BENCH_REGRESSION_THRESHOLD: "0.10"
+      # Shared benchmark workspace on the runner (tree reused across both builds).
+      BENCH_ROOT: /tmp/fss-bench
+    steps:
+      - name: Checkout PR (head)
+        uses: actions/checkout@v4
+        with:
+          path: pr
+
+      - name: Checkout base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libsqlite3-dev hyperfine jq python3
+
+      - name: Show tool versions
+        run: |
+          g++ --version | head -1
+          cargo --version
+          rustc --version
+          hyperfine --version
+          python3 --version
+
+      - name: Build base (release)
+        working-directory: base
+        run: |
+          make lib
+          make cli
+
+      - name: Build PR (release)
+        working-directory: pr
+        run: |
+          make lib
+          make cli
+
+      - name: Locate binaries
+        id: bins
+        shell: bash
+        run: |
+          set -euo pipefail
+          find_bin() {
+            local root="$1"
+            local bin
+            bin=$(find "$root/apps/target/release" -maxdepth 1 -type f \( -name 'fss_cli' -o -name 'fss-cli' \) | head -n 1)
+            if [ -z "$bin" ]; then
+              echo "CLI binary not found under $root/apps/target/release" >&2
+              ls -la "$root/apps/target/release" >&2 || true
+              exit 1
+            fi
+            echo "$bin"
+          }
+          echo "base_bin=$(find_bin "$PWD/base")" >> "$GITHUB_OUTPUT"
+          echo "pr_bin=$(find_bin "$PWD/pr")" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare benchmark tree + index (base)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash pr/bench/setup.sh \
+            --fss "${{ steps.bins.outputs.base_bin }}" \
+            --tree "$BENCH_ROOT/tree" \
+            --state-dir "$BENCH_ROOT/state-base"
+
+      - name: Prepare benchmark tree + index (PR)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash pr/bench/setup.sh \
+            --fss "${{ steps.bins.outputs.pr_bin }}" \
+            --tree "$BENCH_ROOT/tree" \
+            --state-dir "$BENCH_ROOT/state-pr"
+
+      - name: Verify outputs match (sanity)
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_find() {
+            local state_dir="$1"; shift
+            local bin="$1"; shift
+            (
+              export HOME="$state_dir/home"
+              export XDG_DATA_HOME="$state_dir/xdg-data"
+              export XDG_CONFIG_HOME="$state_dir/xdg-config"
+              cd "$state_dir/ws/run"
+              "$bin" find --pattern NEEDLE --root "$BENCH_ROOT/tree/wide_deep"
+            )
+          }
+
+          base_out="$(run_find "$BENCH_ROOT/state-base" "${{ steps.bins.outputs.base_bin }}")"
+          pr_out="$(run_find "$BENCH_ROOT/state-pr" "${{ steps.bins.outputs.pr_bin }}")"
+
+          echo "=== base output ==="
+          printf '%s\n' "$base_out"
+          echo "=== pr output ==="
+          printf '%s\n' "$pr_out"
+
+          printf '%s\n' "$base_out" | grep -q "NEEDLE" || { echo "Base build did not return NEEDLE" >&2; exit 1; }
+          printf '%s\n' "$pr_out"   | grep -q "NEEDLE" || { echo "PR build did not return NEEDLE" >&2; exit 1; }
+
+          # Confirm the actual needle path is present (same tree).
+          printf '%s\n' "$base_out" | grep -q "wide_deep/100/100/NEEDLE" || { echo "Base output missing expected NEEDLE path" >&2; exit 1; }
+          printf '%s\n' "$pr_out"   | grep -q "wide_deep/100/100/NEEDLE" || { echo "PR output missing expected NEEDLE path" >&2; exit 1; }
+
+      - name: Benchmark with hyperfine (base vs PR)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkcmd() {
+            local state_dir="$1"; shift
+            local bin="$1"; shift
+            # hyperfine invokes via sh -c; keep it explicit and isolated.
+            # Use absolute paths; cd into isolated run dir so DB resolves under state_dir.
+            printf 'env HOME=%q XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q bash -lc %q' \
+              "$state_dir/home" \
+              "$state_dir/xdg-data" \
+              "$state_dir/xdg-config" \
+              "cd $(printf '%q' "$state_dir/ws/run") && $(printf '%q' "$bin") find --pattern NEEDLE --root $(printf '%q' "$BENCH_ROOT/tree/wide_deep")"
+          }
+
+          BASE_CMD="$(mkcmd "$BENCH_ROOT/state-base" "${{ steps.bins.outputs.base_bin }}")"
+          PR_CMD="$(mkcmd "$BENCH_ROOT/state-pr" "${{ steps.bins.outputs.pr_bin }}")"
+
+          echo "Base command: $BASE_CMD"
+          echo "PR command:   $PR_CMD"
+
+          # Warmups stabilize page cache / sqlite / binary paging. Both commands
+          # point at the same tree and same query; they differ only by binary+state.
+          hyperfine \
+            --warmup 3 \
+            --runs 20 \
+            --export-json /tmp/hyperfine-base.json \
+            --command-name "base: fss find --pattern NEEDLE" \
+            "$BASE_CMD"
+
+          hyperfine \
+            --warmup 3 \
+            --runs 20 \
+            --export-json /tmp/hyperfine-pr.json \
+            --command-name "pr: fss find --pattern NEEDLE" \
+            "$PR_CMD"
+
+      - name: Compare results (gate on median)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 pr/bench/compare.py \
+            --base /tmp/hyperfine-base.json \
+            --pr /tmp/hyperfine-pr.json \
+            --threshold "${BENCH_REGRESSION_THRESHOLD}" \
+            --name "fss find --pattern NEEDLE (WideDeep 100x100, ~100k files)"
+
+      - name: Upload hyperfine artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-hyperfine
+          path: |
+            /tmp/hyperfine-base.json
+            /tmp/hyperfine-pr.json
+          if-no-files-found: warn
