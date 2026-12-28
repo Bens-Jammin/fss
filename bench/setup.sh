@@ -55,14 +55,20 @@ if [ ! -f "$TREE_DIR/wide_deep/100/100/NEEDLE" ]; then
   rm -rf "$TREE_DIR/wide_deep"
   mkdir -p "$TREE_DIR/wide_deep"
 
-  # Create all 10,000 directories
-  mkdir -p "$TREE_DIR/wide_deep"/{001..100}/{001..100}
+  # Create 10,000 directories and 100,000 files without expanding huge globs
+  # (brace expansion would exceed ARG_MAX on Linux).
+  python3 - "$TREE_DIR/wide_deep" <<'PY'
+import os, sys
 
-  # Create all 100,000 files
-  touch "$TREE_DIR/wide_deep"/{001..100}/{001..100}/file_{01..10}
-
-  # Needle deliberately placed in the final leaf.
-  touch "$TREE_DIR/wide_deep/100/100/NEEDLE"
+root = sys.argv[1]
+for i in range(1, 101):
+    for j in range(1, 101):
+        d = os.path.join(root, f"{i:03d}", f"{j:03d}")
+        os.makedirs(d, exist_ok=True)
+        for k in range(1, 11):
+            open(os.path.join(d, f"file_{k:02d}"), "a").close()
+open(os.path.join(root, "100", "100", "NEEDLE"), "a").close()
+PY
 else
   echo "Reusing existing WideDeep benchmark tree at $TREE_DIR/wide_deep"
 fi
