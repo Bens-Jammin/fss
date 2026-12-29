@@ -1,50 +1,62 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# bench/setup.sh - prepare the WideDeep benchmark tree and index it with a given fss build.
+# bench/setup.sh - prepare the WideDeep benchmark tree and/or index it with a given fss build.
 #
 # Usage:
-#   bench/setup.sh --fss <path-to-fss-binary> --tree <tree-dir> --state-dir <state-dir>
+#   bench/setup.sh --fss <path-to-fss-binary> --tree <tree-dir> --state-dir <state-dir> [--tree-only] [--reset-state] [--no-init]
 #
-# Creates the WideDeep tree (100x100 dirs, 10 files per leaf, NEEDLE in final leaf)
-# if it does not already exist, then builds the fss index for it using the provided
-# binary. The binary is run with isolated config/data directories and a dedicated
-# working directory so that two builds do not share a database or config.
+# Modes:
+#   (default)      Create/reuse the tree, prepare isolated state dir, run `fss init`, verify NEEDLE.
+#   --tree-only    Create/reuse the tree only. No --fss/--state-dir needed.
+#   --reset-state  Remove state dir contents (DB/config/run dir) before use, so the next init is clean.
+#   --no-init      Prepare/reset state and env only; do not run init or verify. Useful as hyperfine --prepare.
 #
-# Environment:
-#   FSS_BENCH_STATE_DIR  Optional. If --state-dir is not given, used as the state dir.
-#                        A per-build state dir is REQUIRED to isolate DB/config.
+# The WideDeep tree is: 100x100 dirs, 10 files per leaf (~100,000 files), with NEEDLE in the final leaf.
+# Builds must not share a database or config: use a separate --state-dir per build.
 
 usage() {
-  echo "Usage: $0 --fss <fss-binary> --tree <tree-dir> --state-dir <state-dir>" >&2
+  echo "Usage: $0 [--fss <fss-binary>] --tree <tree-dir> [--state-dir <state-dir>] [--tree-only] [--reset-state] [--no-init]" >&2
   exit 2
 }
 
 FSS_BIN=""
 TREE_DIR=""
 STATE_DIR="${FSS_BENCH_STATE_DIR:-}"
+TREE_ONLY=0
+RESET_STATE=0
+NO_INIT=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --fss) FSS_BIN="$2"; shift 2 ;;
     --tree) TREE_DIR="$2"; shift 2 ;;
     --state-dir) STATE_DIR="$2"; shift 2 ;;
+    --tree-only) TREE_ONLY=1; shift ;;
+    --reset-state) RESET_STATE=1; shift ;;
+    --no-init) NO_INIT=1; shift ;;
     -h|--help) usage ;;
     *) echo "Unknown arg: $1" >&2; usage ;;
   esac
 done
 
-[ -n "$FSS_BIN" ] || { echo "--fss is required" >&2; usage; }
 [ -n "$TREE_DIR" ] || { echo "--tree is required" >&2; usage; }
-[ -n "$STATE_DIR" ] || { echo "--state-dir is required (isolates db/config per build)" >&2; usage; }
 
-FSS_BIN="$(cd "$(dirname "$FSS_BIN")" && pwd)/$(basename "$FSS_BIN")"
-if [ ! -x "$FSS_BIN" ]; then
-  echo "fss binary not found or not executable: $FSS_BIN" >&2
-  exit 1
+if [ "$TREE_ONLY" -eq 0 ] && [ "$NO_INIT" -eq 0 ]; then
+  [ -n "$FSS_BIN" ] || { echo "--fss is required (or use --tree-only/--no-init)" >&2; usage; }
+fi
+if [ "$TREE_ONLY" -eq 0 ]; then
+  [ -n "$STATE_DIR" ] || { echo "--state-dir is required (isolates db/config per build)" >&2; usage; }
+fi
+if [ -n "$FSS_BIN" ]; then
+  FSS_BIN="$(cd "$(dirname "$FSS_BIN")" && pwd)/$(basename "$FSS_BIN")"
+  if [ ! -x "$FSS_BIN" ]; then
+    echo "fss binary not found or not executable: $FSS_BIN" >&2
+    exit 1
+  fi
 fi
 
-mkdir -p "$TREE_DIR" "$STATE_DIR"
+mkdir -p "$TREE_DIR"
 
 # ---------------------------------------------------------------------------
 # WideDeep tree: 100 x 100 directories, 10 files per leaf = ~100,000 files.
@@ -78,6 +90,11 @@ find "$TREE_DIR/wide_deep" -type f | wc -l
 echo "Needle:"
 find "$TREE_DIR/wide_deep" -name NEEDLE -print
 
+if [ "$TREE_ONLY" -eq 1 ]; then
+  echo "Tree ready (tree-only mode)."
+  exit 0
+fi
+
 # ---------------------------------------------------------------------------
 # Isolate DB and config per build.
 #
@@ -87,6 +104,11 @@ find "$TREE_DIR/wide_deep" -name NEEDLE -print
 #   CLI connect state uses dirs::config_dir() ($XDG_CONFIG_HOME or ~/.config).
 #   => set XDG_DATA_HOME, XDG_CONFIG_HOME, and HOME under $STATE_DIR.
 # ---------------------------------------------------------------------------
+if [ "$RESET_STATE" -eq 1 ]; then
+  # Remove only state (db/config/run cwd), keep tree.
+  rm -rf "$STATE_DIR/databases" "$STATE_DIR/home" "$STATE_DIR/xdg-data" "$STATE_DIR/xdg-config" "$STATE_DIR/ws"
+fi
+
 export HOME="$STATE_DIR/home"
 export XDG_DATA_HOME="$STATE_DIR/xdg-data"
 export XDG_CONFIG_HOME="$STATE_DIR/xdg-config"
@@ -101,6 +123,11 @@ case "$EXPECTED_DB_DIR" in
     exit 1
     ;;
 esac
+
+if [ "$NO_INIT" -eq 1 ]; then
+  echo "State reset/ready for $STATE_DIR (no-init mode)."
+  exit 0
+fi
 
 echo "Indexing with: $FSS_BIN"
 echo "  tree:      $TREE_DIR/wide_deep"

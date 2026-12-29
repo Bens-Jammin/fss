@@ -2,16 +2,16 @@ name: PR Benchmark Regression
 
 on:
   pull_request:
-  push:
-
+  push: 
+    branch: [bench/pr-regression-check]
 permissions:
   contents: read
 
 jobs:
   bench-regression:
-    name: WideDeep find regression (base vs PR)
+    name: WideDeep regression (base vs PR)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # Regression gate: PR median must not be more than this fraction slower than base.
       BENCH_REGRESSION_THRESHOLD: "0.10"
@@ -73,25 +73,162 @@ jobs:
           echo "base_bin=$(find_bin "$PWD/base")" >> "$GITHUB_OUTPUT"
           echo "pr_bin=$(find_bin "$PWD/pr")" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare benchmark tree + index (base)
+      - name: Prepare benchmark tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash pr/bench/setup.sh --tree-only --tree "$BENCH_ROOT/tree"
+
+      - name: Benchmark init (build/index time) with hyperfine (base vs PR)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mk_prepare() {
+            local state_dir="$1"
+            # Reset only DB/config/run dir; keep the shared tree.
+            printf 'bash %q --tree %q --state-dir %q --reset-state --no-init' \
+              "$PWD/pr/bench/setup.sh" "$BENCH_ROOT/tree" "$state_dir"
+          }
+
+          mkcmd() {
+            local state_dir="$1"; shift
+            local bin="$1"; shift
+            # Run init from the isolated CWD so the DB resolves under state_dir.
+            printf 'env HOME=%q XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q bash -lc %q' \
+              "$state_dir/home" \
+              "$state_dir/xdg-data" \
+              "$state_dir/xdg-config" \
+              "cd $(printf '%q' "$state_dir/ws/run") && $(printf '%q' "$bin") init --root $(printf '%q' "$BENCH_ROOT/tree/wide_deep")"
+          }
+
+          BASE_PREP="$(mk_prepare "$BENCH_ROOT/state-base-init")"
+          PR_PREP="$(mk_prepare "$BENCH_ROOT/state-pr-init")"
+          BASE_CMD="$(mkcmd "$BENCH_ROOT/state-base-init" "${{ steps.bins.outputs.base_bin }}")"
+          PR_CMD="$(mkcmd "$BENCH_ROOT/state-pr-init" "${{ steps.bins.outputs.pr_bin }}")"
+
+          echo "Base prepare: $BASE_PREP"
+          echo "PR prepare:   $PR_PREP"
+          echo "Base command: $BASE_CMD"
+          echo "PR command:   $PR_CMD"
+
+          hyperfine \
+            --warmup 1 \
+            --runs 5 \
+            --prepare "$BASE_PREP" \
+            --export-json /tmp/hyperfine-init-base.json \
+            --command-name "base: fss init (WideDeep)" \
+            "$BASE_CMD"
+
+          hyperfine \
+            --warmup 1 \
+            --runs 5 \
+            --prepare "$PR_PREP" \
+            --export-json /tmp/hyperfine-init-pr.json \
+            --command-name "pr: fss init (WideDeep)" \
+            "$PR_CMD"
+
+      - name: Capture init phase breakdown (crawl / insert / metadata)
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_init() {
+            local state_dir="$1"; shift
+            local bin="$1"; shift
+            local out="$1"; shift
+            bash pr/bench/setup.sh --tree "$BENCH_ROOT/tree" --state-dir "$state_dir" --reset-state --no-init >/dev/null
+            (
+              export HOME="$state_dir/home"
+              export XDG_DATA_HOME="$state_dir/xdg-data"
+              export XDG_CONFIG_HOME="$state_dir/xdg-config"
+              cd "$state_dir/ws/run"
+              "$bin" init --root "$BENCH_ROOT/tree/wide_deep"
+            ) 2>&1 | tee "$out"
+          }
+
+          run_init "$BENCH_ROOT/state-base-init" "${{ steps.bins.outputs.base_bin }}" /tmp/init-base.txt
+          run_init "$BENCH_ROOT/state-pr-init" "${{ steps.bins.outputs.pr_bin }}" /tmp/init-pr.txt
+
+          python3 - <<'PY'
+          import json, os, re
+
+          def parse(path):
+              text = open(path, encoding='utf-8', errors='replace').read()
+              # Actual format from engine/src/indexer.cpp: "fstime : 64 (82.05%)"
+              # Also accept the older benchmark.yaml format "FSCrawl: 64 ms" defensively.
+              patterns = {
+                  'crawl_ms': [r'^fstime\s*:\s*(\d+)', r'^FSCrawl:\s*(\d+)'],
+                  'insert_ms': [r'^inserttime\s*:\s*(\d+)', r'^insertFileEntries:\s*(\d+)'],
+                  'metadata_ms': [r'^metatime\s*:\s*(\d+)', r'^update_metadata_table:\s*(\d+)'],
+                  'total_reported_ms': [r'^totaltime\s*:\s*(\d+)', r'^Total:\s*(\d+)'],
+              }
+              out = {}
+              for key, pats in patterns.items():
+                  val = None
+                  for pat in pats:
+                      m = re.search(pat, text, re.MULTILINE)
+                      if m:
+                          val = int(m.group(1))
+                          break
+                  out[key] = val
+              out['raw'] = text
+              return out
+
+          base = parse('/tmp/init-base.txt')
+          pr = parse('/tmp/init-pr.txt')
+
+          def fmt(v):
+              return f"{v} ms" if isinstance(v, int) else "n/a"
+
+          def delta(b, p):
+              if not isinstance(b, int) or not isinstance(p, int) or b == 0:
+                  return "n/a"
+              return f"{((p - b) / b) * 100:+.2f}%"
+
+          rows = [
+              ("Crawl (fstime)", 'crawl_ms'),
+              ("DB insert (inserttime)", 'insert_ms'),
+              ("Metadata (metatime)", 'metadata_ms'),
+              ("Reported total (totaltime)", 'total_reported_ms'),
+          ]
+
+          lines = []
+          lines.append("### fss init phase breakdown (single clean run, WideDeep 100x100, ~100k files)")
+          lines.append("")
+          lines.append("| Phase | Base | PR | Delta |")
+          lines.append("|---|---:|---:|---:|")
+          for label, key in rows:
+              lines.append(f"| {label} | {fmt(base[key])} | {fmt(pr[key])} | {delta(base[key], pr[key])} |")
+          lines.append("")
+          lines.append("_Phase timings are reported by `fss init` itself (crawl/save/metadata). The gated init metric above uses hyperfine wall-clock median._")
+          report = "\n".join(lines) + "\n"
+          print(report)
+
+          summary = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary:
+              with open(summary, 'a', encoding='utf-8') as f:
+                  f.write(report)
+          PY
+
+      - name: Prepare indexed state for find benchmark (base)
         shell: bash
         run: |
           set -euo pipefail
           bash pr/bench/setup.sh \
             --fss "${{ steps.bins.outputs.base_bin }}" \
             --tree "$BENCH_ROOT/tree" \
-            --state-dir "$BENCH_ROOT/state-base"
+            --state-dir "$BENCH_ROOT/state-base-find"
 
-      - name: Prepare benchmark tree + index (PR)
+      - name: Prepare indexed state for find benchmark (PR)
         shell: bash
         run: |
           set -euo pipefail
           bash pr/bench/setup.sh \
             --fss "${{ steps.bins.outputs.pr_bin }}" \
             --tree "$BENCH_ROOT/tree" \
-            --state-dir "$BENCH_ROOT/state-pr"
+            --state-dir "$BENCH_ROOT/state-pr-find"
 
-      - name: Verify outputs match (sanity)
+      - name: Verify find outputs match (sanity)
         shell: bash
         run: |
           set -euo pipefail
@@ -107,8 +244,8 @@ jobs:
             )
           }
 
-          base_out="$(run_find "$BENCH_ROOT/state-base" "${{ steps.bins.outputs.base_bin }}")"
-          pr_out="$(run_find "$BENCH_ROOT/state-pr" "${{ steps.bins.outputs.pr_bin }}")"
+          base_out="$(run_find "$BENCH_ROOT/state-base-find" "${{ steps.bins.outputs.base_bin }}")"
+          pr_out="$(run_find "$BENCH_ROOT/state-pr-find" "${{ steps.bins.outputs.pr_bin }}")"
 
           echo "=== base output ==="
           printf '%s\n' "$base_out"
@@ -118,11 +255,10 @@ jobs:
           printf '%s\n' "$base_out" | grep -q "NEEDLE" || { echo "Base build did not return NEEDLE" >&2; exit 1; }
           printf '%s\n' "$pr_out"   | grep -q "NEEDLE" || { echo "PR build did not return NEEDLE" >&2; exit 1; }
 
-          # Confirm the actual needle path is present (same tree).
           printf '%s\n' "$base_out" | grep -q "wide_deep/100/100/NEEDLE" || { echo "Base output missing expected NEEDLE path" >&2; exit 1; }
           printf '%s\n' "$pr_out"   | grep -q "wide_deep/100/100/NEEDLE" || { echo "PR output missing expected NEEDLE path" >&2; exit 1; }
 
-      - name: Benchmark with hyperfine (base vs PR)
+      - name: Benchmark find with hyperfine (base vs PR)
         shell: bash
         run: |
           set -euo pipefail
@@ -130,8 +266,6 @@ jobs:
           mkcmd() {
             local state_dir="$1"; shift
             local bin="$1"; shift
-            # hyperfine invokes via sh -c; keep it explicit and isolated.
-            # Use absolute paths; cd into isolated run dir so DB resolves under state_dir.
             printf 'env HOME=%q XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q bash -lc %q' \
               "$state_dir/home" \
               "$state_dir/xdg-data" \
@@ -139,35 +273,40 @@ jobs:
               "cd $(printf '%q' "$state_dir/ws/run") && $(printf '%q' "$bin") find --pattern NEEDLE --root $(printf '%q' "$BENCH_ROOT/tree/wide_deep")"
           }
 
-          BASE_CMD="$(mkcmd "$BENCH_ROOT/state-base" "${{ steps.bins.outputs.base_bin }}")"
-          PR_CMD="$(mkcmd "$BENCH_ROOT/state-pr" "${{ steps.bins.outputs.pr_bin }}")"
+          BASE_CMD="$(mkcmd "$BENCH_ROOT/state-base-find" "${{ steps.bins.outputs.base_bin }}")"
+          PR_CMD="$(mkcmd "$BENCH_ROOT/state-pr-find" "${{ steps.bins.outputs.pr_bin }}")"
 
-          echo "Base command: $BASE_CMD"
-          echo "PR command:   $PR_CMD"
-
-          # Warmups stabilize page cache / sqlite / binary paging. Both commands
-          # point at the same tree and same query; they differ only by binary+state.
           hyperfine \
             --warmup 3 \
             --runs 20 \
-            --export-json /tmp/hyperfine-base.json \
+            --export-json /tmp/hyperfine-find-base.json \
             --command-name "base: fss find --pattern NEEDLE" \
             "$BASE_CMD"
 
           hyperfine \
             --warmup 3 \
             --runs 20 \
-            --export-json /tmp/hyperfine-pr.json \
+            --export-json /tmp/hyperfine-find-pr.json \
             --command-name "pr: fss find --pattern NEEDLE" \
             "$PR_CMD"
 
-      - name: Compare results (gate on median)
+      - name: Compare init results (gate on median)
         shell: bash
         run: |
           set -euo pipefail
           python3 pr/bench/compare.py \
-            --base /tmp/hyperfine-base.json \
-            --pr /tmp/hyperfine-pr.json \
+            --base /tmp/hyperfine-init-base.json \
+            --pr /tmp/hyperfine-init-pr.json \
+            --threshold "${BENCH_REGRESSION_THRESHOLD}" \
+            --name "fss init (WideDeep 100x100, ~100k files)"
+
+      - name: Compare find results (gate on median)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 pr/bench/compare.py \
+            --base /tmp/hyperfine-find-base.json \
+            --pr /tmp/hyperfine-find-pr.json \
             --threshold "${BENCH_REGRESSION_THRESHOLD}" \
             --name "fss find --pattern NEEDLE (WideDeep 100x100, ~100k files)"
 
@@ -177,6 +316,10 @@ jobs:
         with:
           name: bench-hyperfine
           path: |
-            /tmp/hyperfine-base.json
-            /tmp/hyperfine-pr.json
+            /tmp/hyperfine-init-base.json
+            /tmp/hyperfine-init-pr.json
+            /tmp/init-base.txt
+            /tmp/init-pr.txt
+            /tmp/hyperfine-find-base.json
+            /tmp/hyperfine-find-pr.json
           if-no-files-found: warn
